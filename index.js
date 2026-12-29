@@ -1,14 +1,14 @@
 // index.js
 
 import { app_get, app_set } from "./modules/state.js";
-import { fill_canvas, set_input, play_bop, play_thud, play_sound, load_assets } from "./main.js";
+import { audio, fill_canvas, set_input, play_bop, play_thud, play_sound, load_assets } from "./main.js";
 import { Obj, Seq, Next, Union } from "./modules/objs.js";
 import { StreamingMp3Player } from "./modules/music.js";
 
 const [
   ab_money_drop, ab_potion, ab_shunk,
   i_zero,
-  i_one_off, i_one_on, i_one_off_0, i_one_off_1, i_one_off_2,
+  i_one_off, i_one_on, i_one_off_0, i_one_on_0, i_one_off_1, i_one_off_2,
   i_two_off, i_two_on,
   i_three_off, i_three_on,
   i_dot_off, i_dot_on
@@ -20,6 +20,7 @@ const [
   "./images/one_off.png",
   "./images/one_on.png",
   "./images/one_off_0.png",
+  "./images/one_on_0.png",
   "./images/one_off_1.png",
   "./images/one_off_2.png",
   "./images/two_off.png",
@@ -61,10 +62,14 @@ const scene_1 = (() => {
   ]);
   const music = new StreamingMp3Player(
     "./music/baglama_recording.mp3", 
-    { audioContext: audio, onEnded: () => {} }
+    { audioContext: audio, onEnded: () => { start_button.index = 0; update_canvas(); } }
   );
+  const start_button = new Seq([
+    new Obj(i_one_off_0, () => { music.start(); start_button.next(); }),
+    new Obj(i_one_on_0, () => { music.pause(); start_button.next(); })
+  ]);
   const music_player = new Union([
-    
+    start_button
   ]);
   const one = new Seq([
     new Union([
@@ -115,17 +120,20 @@ const scene_3 = (() => {
   return new Union([zero, one, two, three]);
 })();
 
-const scene = new Seq([scene_0, scene_1, scene_2, scene_3]);
+const scene = new Seq([ scene_0, scene_1, scene_2, scene_3 ]);
 
 function input(p) {
   if (scene.hit(p)) {
-    fill_canvas();
-    scene.draw();
+    update_canvas();
   } else {
     play_thud();
   }
 }
 
-//fill_canvas();
-scene.draw();
+function update_canvas() {
+  fill_canvas();
+  scene.draw();
+}
+
+update_canvas();
 set_input(input);

@@ -25,7 +25,7 @@ fill_canvas();
 
 let is_audio_unlocked  = false;
 
-const audio = new AudioContext({ latencyHint: 'interactive' });
+export const audio = new AudioContext({ latencyHint: 'interactive' });
 
 const limiter = audio.createDynamicsCompressor();
 limiter.threshold.value = -3.0; // Start compressing just below 0 dBFS
