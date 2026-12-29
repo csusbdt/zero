@@ -57,21 +57,22 @@ function unlock_audio() {
   };
 }
 
-function play_sound(buffer) {
+export function play_sound(buffer, gain = 1) {
   if (audio.state === 'suspended') {
     audio.resume();
   }
+  const gain_node = audio.createGain();
+  gain_node.gain.value = gain || 1;
+  gain_node.connect(master_gain);
   const source = audio.createBufferSource();
   source.buffer = buffer;
-
   // Optional: tiny pitch variation (±2%) prevents robotic "machine-gun" phasing on rapid taps
   source.playbackRate.value = 0.98 + Math.random() * 0.04;
-
-  source.connect(master_gain);
+  source.connect(gain_node);
   source.start(audio.currentTime);
-
   // Clean up graph references automatically once playback ends
   source.onended = () => {
+    gain_node.disconnect();
     source.disconnect();
   };
 }
@@ -100,8 +101,8 @@ const bop_buffer = ((audioCtx) => {
   return buffer;
 })(audio);
 
-export function play_bop() {  
-  play_sound(bop_buffer);
+export function play_bop(gain) {
+  play_sound(bop_buffer, gain = .5);
 }
 
 const thud_buffer = ((audioCtx) => {
@@ -138,8 +139,8 @@ const thud_buffer = ((audioCtx) => {
     return buffer;
 })(audio);
 
-export function play_thud() {  
-  play_sound(thud_buffer);
+export function play_thud(gain = .5) {  
+  play_sound(thud_buffer, gain);
 }
 
 /////////////////////////////////////////////////////////////////////////////////////////
@@ -169,7 +170,7 @@ window.addEventListener('pointerdown', (e) => {
 
 /////////////////////////////////////////////////////////////////////////////////////////
 //
-// image
+// load
 //
 /////////////////////////////////////////////////////////////////////////////////////////
 
@@ -226,9 +227,24 @@ async function load_image(url) {
   }
 }
 
-export async function load_images(urls) {
-  const images = urls.map(url => load_image(url));
-  return await Promise.all(images);
+async function load_audio(url) {
+  const response = await fetch_with_timeout(url);
+  if (!response.ok) {
+    throw new Error(`HTTP ${response.status} fetching ${resource}`);
+  }
+  const array_buffer = await response.arrayBuffer();
+  return audio.decodeAudioData(array_buffer);
 }
 
-
+export async function load_assets(urls) {
+  const assets = urls.map(url => {
+    if (url.endsWith(".png")) {
+      return load_image(url);
+    } else if (url.endsWith(".wav")) {
+      return load_audio(url);
+    } else {
+      throw new Error("unloadable file: `${url}`");
+    }
+  });
+  return await Promise.all(assets);
+}
