@@ -1,328 +1,235 @@
 // modules/music.js
 
 export class StreamingMp3Player {
-  constructor(url, {
-    audioContext = null,
-    volume = 0.8,
-    fadeTime = 0.15,
-    loop = false,
-    pauseOnHide = false,
-    onTimeUpdate = null,
-    onEnded = null,
-    onBuffering = null
-  } = {}) {
-    this.audio = new Audio();
-    this.audio.preload = "metadata";
-    this.audio.crossOrigin = "anonymous";
-    this.audio.loop = loop;
-    if (url) this.audio.src = url;
-
-    this.targetVolume = volume;
-    this.fadeTime = fadeTime; // Time constant in seconds (~3x for 95% fade)
-    this.pauseOnHide = pauseOnHide;
-    this.wasPlayingBeforeHide = false;
-
-    this.onTimeUpdate = onTimeUpdate;
-    this.onEnded = onEnded;
-    this.onBuffering = onBuffering;
-
-    this.audioCtx = audioContext;
-    this.ownsAudioCtx = !audioContext;
-    this.sourceNode = null;
-    this.gainNode = null;
-    this.fadeTimeout = null;
-    this.eventController = new AbortController();
-
-    this.#bindEvents();
-    this.#bindLifecycleEvents();
-  }
-
-  // Attach media lifecycle events with automatic cleanup support
-  #bindEvents() {
-    const { signal } = this.eventController;
-
-    this.audio.addEventListener("timeupdate", () => {
-      if (typeof this.onTimeUpdate === "function") {
-        this.onTimeUpdate({
-          currentTime: this.audio.currentTime,
-          duration: Number.isFinite(this.audio.duration) ? this.audio.duration : 0
-        });
-      }
-    }, { signal });
-
-    this.audio.addEventListener("ended", () => {
-      clearTimeout(this.fadeTimeout);
-      if (typeof this.onEnded === "function") {
-        this.onEnded();
-      }
-    }, { signal });
-
-    this.audio.addEventListener("waiting", () => {
-      if (typeof this.onBuffering === "function") {
-        this.onBuffering(true);
-      }
-    }, { signal });
-
-    this.audio.addEventListener("playing", () => {
-      if (typeof this.onBuffering === "function") {
-        this.onBuffering(false);
-      }
-    }, { signal });
-  }
-
-  // Handle tab visibility, bfcache restoration, and mobile gesture unlocking
-  #bindLifecycleEvents() {
-    const { signal } = this.eventController;
-
-    // Unlock suspended/interrupted AudioContext on next pointer or key gesture
-    const unlockAudio = () => {
-      if (this.audioCtx && this.audioCtx.state !== "running") {
-        this.audioCtx.resume().catch(() => {});
-      }
-    };
-
-    window.addEventListener("pointerup", unlockAudio, { signal, passive: true });
-    window.addEventListener("keydown", unlockAudio, { signal, passive: true });
-
-    // Handle tab switching or mobile screen lock
-    document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState === "hidden") {
-        if (this.pauseOnHide && !this.audio.paused) {
-          this.wasPlayingBeforeHide = true;
-          this.pause(0.05);
-        }
-      } else if (document.visibilityState === "visible") {
-        unlockAudio();
-        if (this.pauseOnHide && this.wasPlayingBeforeHide) {
-          this.wasPlayingBeforeHide = false;
-          this.start(0.1).catch(() => {});
-        }
-      }
-    }, { signal });
-
-    // Cleanly handle back/forward cache (bfcache) transitions
-    window.addEventListener("pagehide", (event) => {
-      clearTimeout(this.fadeTimeout);
-      if (!this.audio.paused) {
-        this.wasPlayingBeforeHide = event.persisted;
-        this.audio.pause();
-      }
-      if (this.ownsAudioCtx && this.audioCtx && this.audioCtx.state === "running") {
-        this.audioCtx.suspend().catch(() => {});
-      }
-    }, { signal });
-
-    window.addEventListener("pageshow", (event) => {
-      if (event.persisted) {
-        unlockAudio();
-        if (this.pauseOnHide && this.wasPlayingBeforeHide) {
-          this.wasPlayingBeforeHide = false;
-          this.start(0.1).catch(() => {});
-        }
-      }
-    }, { signal });
-  }
-
-  // Initializes the Web Audio graph once per HTMLAudioElement
-  #initAudioGraph() {
-    if (this.gainNode) return;
-
-    if (!this.audioCtx) {
-      this.audioCtx = new AudioContext();
-      this.ownsAudioCtx = true;
+  constructor(audioContext, options = {}) {
+    if (!(audioContext instanceof BaseAudioContext)) {
+      throw new TypeError('StreamingMp3Player requires a valid AudioContext instance.');
     }
 
-    this.sourceNode = this.audioCtx.createMediaElementSource(this.audio);
-    this.gainNode = this.audioCtx.createGain();
-    this.gainNode.gain.setValueAtTime(0.0001, this.audioCtx.currentTime);
+    this.ctx = audioContext;
+    this.fadeDuration = options.fadeDuration ?? 0.05;
+    this.volume = options.volume ?? 1.0;
+    this.loop = options.loop ?? false;
+
+    // Callbacks
+    this.onTimeUpdate = options.onTimeUpdate ?? null;
+    this.onEnded = options.onEnded ?? null;
+    this.onBuffering = options.onBuffering ?? null;
+
+    // Internal state
+    this.audio = new Audio();
+    this.audio.crossOrigin = options.crossOrigin ?? 'anonymous';
+    this.audio.preload = 'auto';
+    this.audio.loop = this.loop;
+
+    this.sourceNode = this.ctx.createMediaElementSource(this.audio);
+    this.gainNode = this.ctx.createGain();
+    this.gainNode.gain.setValueAtTime(0, this.ctx.currentTime);
 
     this.sourceNode.connect(this.gainNode);
-    this.gainNode.connect(this.audioCtx.destination);
-  }
+    this.gainNode.connect(this.ctx.destination);
 
-  // Generates a Float32Array equal-power sine/cosine curve for constant perceived loudness
-  static #createEqualPowerCurve(direction, startGain, endGain, steps = 128) {
-    const curve = new Float32Array(steps);
-    for (let i = 0; i < steps; i++) {
-      const progress = i / (steps - 1);
-      // Cosine curve for fade-out (1 -> 0), Sine curve for fade-in (0 -> 1)
-      const factor = direction === "out"
-        ? Math.cos(progress * 0.5 * Math.PI)
-        : Math.sin(progress * 0.5 * Math.PI);
+    this.isPlaying = false;
+    this._resumeOnRestore = false;
+    this._fadeTimer = null;
 
-      curve[i] = Math.max(0.0001, startGain + (endGain - startGain) * (direction === "out" ? 1 - factor : factor));
+    this._bindAudioEvents();
+    this._bindLifecycleEvents();
+
+    if (options.url) {
+      this.load(options.url);
     }
-    return curve;
   }
 
-  // Shared helper to fade out and execute a callback once silent
-  #fadeOutAndRun(callback, customFadeTime = this.fadeTime) {
-    clearTimeout(this.fadeTimeout);
-
-    if (!this.audioCtx || this.audio.paused) {
-      callback();
-      return;
-    }
-
-    const now = this.audioCtx.currentTime;
-    this.gainNode.gain.cancelScheduledValues(now);
-    this.gainNode.gain.setValueAtTime(this.gainNode.gain.value, now);
-    this.gainNode.gain.setTargetAtTime(0.0001, now, customFadeTime);
-
-    this.fadeTimeout = setTimeout(() => {
-      callback();
-    }, customFadeTime * 3 * 1000);
-  }
-
-  // Start or resume playback with a smooth fade-in
-  async start(customFadeTime = this.fadeTime) {
-    clearTimeout(this.fadeTimeout);
-    this.#initAudioGraph();
-
-    if (this.audioCtx.state !== "running") {
-      await this.audioCtx.resume();
-    }
-
-    const now = this.audioCtx.currentTime;
-    this.gainNode.gain.cancelScheduledValues(now);
-    this.gainNode.gain.setValueAtTime(Math.max(this.gainNode.gain.value, 0.0001), now);
-    this.gainNode.gain.setTargetAtTime(Math.max(this.targetVolume, 0.0001), now, customFadeTime);
-
-    await this.audio.play();
-  }
-
-  // Smoothly fade out and pause at the current position
-  pause(customFadeTime = this.fadeTime) {
-    this.#fadeOutAndRun(() => {
-      this.audio.pause();
-    }, customFadeTime);
-  }
-
-  // Smoothly fade out, pause, and reset playhead to 0
-  stop(customFadeTime = this.fadeTime) {
-    this.#fadeOutAndRun(() => {
-      this.audio.pause();
-      this.audio.currentTime = 0;
-    }, customFadeTime);
-  }
-
-  // Swap the MP3 URL on the existing element without recreating the MediaElementSource
-  async load(url, { autoplay = false } = {}) {
-    clearTimeout(this.fadeTimeout);
-
-    const swapSource = async () => {
-      this.audio.pause();
-      this.audio.src = url;
-      this.audio.load();
-
-      if (autoplay) {
-        await this.start();
+  _bindAudioEvents() {
+    this._onTimeUpdate = () => {
+      if (this.onTimeUpdate) {
+        this.onTimeUpdate(this.audio.currentTime, this.audio.duration || 0);
       }
     };
 
-    if (this.audioCtx && !this.audio.paused) {
-      return new Promise((resolve) => {
-        this.#fadeOutAndRun(async () => {
-          await swapSource();
-          resolve();
-        }, 0.05);
-      });
-    }
+    this._onEnded = () => {
+      if (!this.loop) {
+        this.isPlaying = false;
+      }
+      if (this.onEnded) {
+        this.onEnded();
+      }
+    };
 
-    await swapSource();
+    this._onWaiting = () => {
+      if (this.onBuffering) this.onBuffering(true);
+    };
+
+    this._onPlaying = () => {
+      if (this.onBuffering) this.onBuffering(false);
+    };
+
+    this.audio.addEventListener('timeupdate', this._onTimeUpdate);
+    this.audio.addEventListener('ended', this._onEnded);
+    this.audio.addEventListener('waiting', this._onWaiting);
+    this.audio.addEventListener('playing', this._onPlaying);
   }
 
-  // Explicitly set looping state
-  setLoop(enabled) {
-    this.audio.loop = Boolean(enabled);
-    return this.audio.loop;
+  _bindLifecycleEvents() {
+    this._onPageHide = () => {
+      if (this.isPlaying || !this.audio.paused) {
+        this._resumeOnRestore = true;
+        clearTimeout(this._fadeTimer);
+        const now = this.ctx.currentTime;
+        this.gainNode.gain.cancelScheduledValues(now);
+        this.gainNode.gain.setValueAtTime(0, now);
+        this.audio.pause();
+        this.isPlaying = false;
+      } else {
+        this._resumeOnRestore = false;
+      }
+    };
+
+    this._onPageShow = (event) => {
+      if (event.persisted && this._resumeOnRestore) {
+        this._resumeOnRestore = false;
+        this.play().catch(() => {
+          // Browser blocked auto-resume without a new user gesture;
+          // audio.currentTime remains preserved for manual play().
+        });
+      }
+    };
+
+    window.addEventListener('pagehide', this._onPageHide);
+    window.addEventListener('pageshow', this._onPageShow);
   }
 
-  // Toggle looping on/off and return the new state
-  toggleLoop() {
-    return this.setLoop(!this.audio.loop);
+  load(url) {
+    clearTimeout(this._fadeTimer);
+    this.audio.pause();
+    this.isPlaying = false;
+    this._resumeOnRestore = false;
+    this.gainNode.gain.cancelScheduledValues(this.ctx.currentTime);
+    this.gainNode.gain.setValueAtTime(0, this.ctx.currentTime);
+
+    this.audio.src = url;
+    this.audio.load();
   }
 
-  // Jump to a specific timestamp in seconds (clamped between 0 and duration)
-  seek(seconds) {
-    if (!Number.isFinite(seconds)) return;
+  async play(fadeDuration = this.fadeDuration) {
+    clearTimeout(this._fadeTimer);
+    const now = this.ctx.currentTime;
 
-    const maxTime = Number.isFinite(this.audio.duration) ? this.audio.duration : Infinity;
-    this.audio.currentTime = Math.max(0, Math.min(seconds, maxTime));
+    this.gainNode.gain.cancelScheduledValues(now);
+    this.gainNode.gain.setValueAtTime(this.gainNode.gain.value, now);
+    this.gainNode.gain.linearRampToValueAtTime(this.volume, now + fadeDuration);
+
+    await this.audio.play();
+    this.isPlaying = true;
   }
 
-  // Jump backward by a given number of seconds (or reset to 0 if no argument passed)
-  rewind(seconds = null) {
-    if (seconds === null) {
-      this.seek(0);
-    } else {
-      this.seek(this.audio.currentTime - seconds);
-    }
+  pause(fadeDuration = this.fadeDuration) {
+    if (!this.isPlaying && this.audio.paused) return;
+
+    clearTimeout(this._fadeTimer);
+    const now = this.ctx.currentTime;
+
+    this.gainNode.gain.cancelScheduledValues(now);
+    this.gainNode.gain.setValueAtTime(this.gainNode.gain.value, now);
+    this.gainNode.gain.linearRampToValueAtTime(0, now + fadeDuration);
+
+    this.isPlaying = false;
+    this._fadeTimer = setTimeout(() => {
+      this.audio.pause();
+    }, fadeDuration * 1000);
   }
 
-  // Adjust volume (0.0 to 1.0) smoothly without clicks
-  setVolume(level) {
-    this.targetVolume = Math.max(0, Math.min(1, level));
+  stop(fadeDuration = this.fadeDuration) {
+    clearTimeout(this._fadeTimer);
+    const now = this.ctx.currentTime;
 
-    if (this.audioCtx && this.gainNode && !this.audio.paused) {
-      const now = this.audioCtx.currentTime;
+    this.gainNode.gain.cancelScheduledValues(now);
+    this.gainNode.gain.setValueAtTime(this.gainNode.gain.value, now);
+    this.gainNode.gain.linearRampToValueAtTime(0, now + fadeDuration);
+
+    this.isPlaying = false;
+    this._resumeOnRestore = false;
+    this._fadeTimer = setTimeout(() => {
+      this.audio.pause();
+      this.audio.currentTime = 0;
+    }, fadeDuration * 1000);
+  }
+
+  rewind(seconds = 10) {
+    this.seek(Math.max(0, this.audio.currentTime - seconds));
+  }
+
+  seek(time) {
+    if (!Number.isFinite(time)) return;
+    const duration = this.audio.duration || 0;
+    this.audio.currentTime = Math.min(Math.max(0, time), duration);
+  }
+
+  setVolume(value, rampTime = 0.02) {
+    this.volume = Math.min(Math.max(0, value), 1);
+    if (this.isPlaying) {
+      const now = this.ctx.currentTime;
       this.gainNode.gain.cancelScheduledValues(now);
       this.gainNode.gain.setValueAtTime(this.gainNode.gain.value, now);
-      this.gainNode.gain.setTargetAtTime(Math.max(this.targetVolume, 0.0001), now, 0.02);
+      this.gainNode.gain.linearRampToValueAtTime(this.volume, now + rampTime);
     }
   }
 
-  // Equal-power crossfade between two player instances over an exact duration (in seconds)
-  static async crossfade(fromPlayer, toPlayer, duration = 2.0, { stopPrevious = true } = {}) {
-    const fadeDuration = Math.max(0.05, duration);
-
-    // 1. Schedule Equal-Power Fade-Out on outgoing player
-    if (fromPlayer && !fromPlayer.audio.paused && fromPlayer.audioCtx && fromPlayer.gainNode) {
-      clearTimeout(fromPlayer.fadeTimeout);
-      const now = fromPlayer.audioCtx.currentTime;
-      const startGain = Math.max(fromPlayer.gainNode.gain.value, 0.0001);
-      const outCurve = StreamingMp3Player.#createEqualPowerCurve("out", startGain, 0.0001);
-
-      fromPlayer.gainNode.gain.cancelScheduledValues(now);
-      fromPlayer.gainNode.gain.setValueCurveAtTime(outCurve, now, fadeDuration);
-
-      fromPlayer.fadeTimeout = setTimeout(() => {
-        fromPlayer.audio.pause();
-        if (stopPrevious) {
-          fromPlayer.audio.currentTime = 0;
-        }
-      }, fadeDuration * 1000);
-    }
-
-    // 2. Schedule Equal-Power Fade-In on incoming player
-    if (toPlayer) {
-      clearTimeout(toPlayer.fadeTimeout);
-      toPlayer.#initAudioGraph();
-
-      if (toPlayer.audioCtx.state !== "running") {
-        await toPlayer.audioCtx.resume();
-      }
-
-      const now = toPlayer.audioCtx.currentTime;
-      const startGain = Math.max(toPlayer.gainNode.gain.value, 0.0001);
-      const endGain = Math.max(toPlayer.targetVolume, 0.0001);
-      const inCurve = StreamingMp3Player.#createEqualPowerCurve("in", startGain, endGain);
-
-      toPlayer.gainNode.gain.cancelScheduledValues(now);
-      toPlayer.gainNode.gain.setValueCurveAtTime(inCurve, now, fadeDuration);
-      await toPlayer.audio.play();
-    }
+  setLoop(enabled) {
+    this.loop = Boolean(enabled);
+    this.audio.loop = this.loop;
   }
-  // Clean up listeners, nodes, timers, and owned audio context
+
+  toggleLoop() {
+    this.setLoop(!this.loop);
+    return this.loop;
+  }
+
+  async crossfadeTo(targetPlayer, duration = 1.5, steps = 60) {
+    const outCurve = new Float32Array(steps);
+    const inCurve = new Float32Array(steps);
+
+    for (let i = 0; i < steps; i++) {
+      const t = i / (steps - 1);
+      outCurve[i] = Math.cos(t * 0.5 * Math.PI) * this.volume;
+      inCurve[i] = Math.sin(t * 0.5 * Math.PI) * targetPlayer.volume;
+    }
+
+    const now = this.ctx.currentTime;
+    clearTimeout(this._fadeTimer);
+    clearTimeout(targetPlayer._fadeTimer);
+
+    targetPlayer.gainNode.gain.cancelScheduledValues(now);
+    targetPlayer.gainNode.gain.setValueAtTime(0, now);
+    await targetPlayer.audio.play();
+    targetPlayer.isPlaying = true;
+    targetPlayer.gainNode.gain.setValueCurveAtTime(inCurve, now, duration);
+
+    this.gainNode.gain.cancelScheduledValues(now);
+    this.gainNode.gain.setValueCurveAtTime(outCurve, now, duration);
+    this.isPlaying = false;
+
+    this._fadeTimer = setTimeout(() => {
+      this.audio.pause();
+      this.audio.currentTime = 0;
+    }, duration * 1000);
+  }
+
   destroy() {
-    clearTimeout(this.fadeTimeout);
-    this.eventController.abort();
+    clearTimeout(this._fadeTimer);
     this.audio.pause();
-    this.audio.src = "";
-    if (this.sourceNode) this.sourceNode.disconnect();
-    if (this.gainNode) this.gainNode.disconnect();
-    if (this.ownsAudioCtx && this.audioCtx && this.audioCtx.state !== "closed") {
-      this.audioCtx.close();
-    }
+    this.audio.src = '';
+
+    this.audio.removeEventListener('timeupdate', this._onTimeUpdate);
+    this.audio.removeEventListener('ended', this._onEnded);
+    this.audio.removeEventListener('waiting', this._onWaiting);
+    this.audio.removeEventListener('playing', this._onPlaying);
+
+    window.removeEventListener('pagehide', this._onPageHide);
+    window.removeEventListener('pageshow', this._onPageShow);
+
+    this.sourceNode.disconnect();
+    this.gainNode.disconnect();
   }
 }

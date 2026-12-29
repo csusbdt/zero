@@ -60,12 +60,15 @@ const scene_1 = (() => {
     new Obj(i_one_off_1, play_potion),
     new Obj(i_one_off_2, play_shunk) 
   ]);
-  const music = new StreamingMp3Player(
-    "./music/baglama_recording.mp3", 
-    { audioContext: audio, onEnded: () => { start_button.index = 0; update_canvas(); } }
-  );
+  const music = new StreamingMp3Player(audio, {
+    url: "./music/baglama_recording.mp3",
+    onEnded: () => { 
+      start_button.index = 0; 
+      update_canvas(); 
+    } 
+  });
   const start_button = new Seq([
-    new Obj(i_one_off_0, () => { music.start(); start_button.next(); }),
+    new Obj(i_one_off_0, () => { music.play(); start_button.next(); }),
     new Obj(i_one_on_0, () => { music.pause(); start_button.next(); })
   ]);
   const music_player = new Union([
@@ -135,5 +138,5 @@ function update_canvas() {
   scene.draw();
 }
 
-update_canvas();
 set_input(input);
+update_canvas();
