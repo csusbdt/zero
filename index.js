@@ -3,6 +3,7 @@
 import { app_get, app_set } from "./modules/state.js";
 import { fill_canvas, set_input, play_bop, play_thud, play_sound, load_assets } from "./main.js";
 import { Obj, Seq, Next, Union } from "./modules/objs.js";
+import { StreamingMp3Player } from "./modules/music.js";
 
 const [
   ab_money_drop, ab_potion, ab_shunk,
@@ -58,11 +59,21 @@ const scene_1 = (() => {
     new Obj(i_one_off_1, play_potion),
     new Obj(i_one_off_2, play_shunk) 
   ]);
+  const music = new StreamingMp3Player(
+    "./music/baglama_recording.mp3", 
+    { audioContext: audio, onEnded: () => {} }
+  );
+  const music_player = new Union([
+    
+  ]);
   const one = new Seq([
-    new Obj(i_one_off, () => { play_bop(); one.next(); }),
+    new Union([
+      new Obj(i_one_off, () => { play_bop(); one.next(); }),
+      sounds
+    ]),    
     new Union([
       new Obj(i_one_on, () => { play_bop(); one.next(); }),
-      sounds
+      music_player
     ])
   ]);
   return new Union([zero, one]);
